@@ -1,0 +1,43 @@
+# Per-repo copy: .github/workflows/ci-failure-notify.yml, installed by agent-automation's
+# `rollout.sh --ci-failure-notify` (edit the template there, not the copy). Posts one Slack card when a watched
+# workflow fails on the default branch. Self-contained, so public repos can use it too. Costs no Actions minutes
+# unless something failed.
+
+name: CI failure notify
+
+on:
+  workflow_run:
+    workflows:
+      - "baseline"
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    # Default branch only, and never a fork's run: a fork PR from its own `main` carries the same branch name.
+    if: >-
+      contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !startsWith(github.event.workflow_run.event, 'pull_request')
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Post the failure to Slack
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          REPO: ${{ github.event.repository.name }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          # A missing secret fails the run: a green notifier that posts nothing hides every red main.
+          [ -n "$SLACK_WEBHOOK_URL" ] || { echo "::error::the SLACK_WEBHOOK_URL secret is not set"; exit 1; }
+          # The "CI failed on main:* *<name>*" shape is what the alert triage reads; keep it.
+          name=$(printf '%s: %s' "$REPO" "$WORKFLOW" | tr -d '*\r\n' | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+          text=":rotating_light: *CI failed on main:* *${name}* on commit ${SHA:0:8} (${EVENT}). <${RUN_URL}|Open the failed run>"
+          jq -nc --arg text "$text" '{text: $text}' |
+            curl -sS --fail-with-body --max-time 30 -X POST -H 'Content-type: application/json' --data @- "$SLACK_WEBHOOK_URL"
