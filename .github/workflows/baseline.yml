@@ -115,6 +115,9 @@ jobs:
           persist-credentials: false
       # Not through pre-commit, so it runs whether or not the repo's config has the hook. Reads .github/actionlint.yaml.
       - name: actionlint
+        env:
+          # shellcheck's info and style notes (SC2015 on a deliberate `a && b || c`) are advice, not failures.
+          SHELLCHECK_OPTS: --severity=warning
         run: |
           set -euo pipefail
           t="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
