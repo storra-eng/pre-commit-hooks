@@ -1,0 +1,50 @@
+# Dependabot version updates.
+#
+# Scope note: this file controls version-update PRs only. Security alerts and security-update PRs are repo
+# settings, turned on by scripts/configure-github-repository.sh, not here. Security updates still only reach
+# directories listed below, so an unlisted manifest gets neither.
+#
+# repo-initialise adds an entry per dependency ecosystem AND per manifest directory (a package.json in a
+# subfolder is its own entry, or one entry with `directories:`; npm workspace members are covered by the root
+# entry), copying this block's settings. Keep the github-actions entry: baseline.yml's actions need updating.
+#
+# cooldown: a version must be at least 7 days old before Dependabot raises an
+# update for it - the freshly-released supply-chain attack window. Security
+# updates ignore the cooldown regardless.
+#
+# Majors: never add an `ignore` for version-update:semver-major. Each group takes minor/patch only, so a major
+# arrives as its own PR; the auto-merge workflows only act on patch/minor, so it waits for a human.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(ci)
+    assignees:
+      - "echarrod"
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    assignees:
+      - "echarrod"
+    groups:
+      pip:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

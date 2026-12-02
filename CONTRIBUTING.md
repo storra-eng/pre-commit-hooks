@@ -31,10 +31,12 @@ Hooks stay stdlib-only and free of Storra-specific values: this repo is public a
 
 ## Git hooks
 
-Commits are checked by [pre-commit](https://pre-commit.com).
+Commits and pushes are checked by [pre-commit](https://pre-commit.com). CI runs the same hooks on every PR and daily
+(`.github/workflows/baseline.yml`).
 
 | Hook | Blocks |
 |---|---|
+| tests (pre-push) | a push while the unit tests fail |
 | file-token-budget | a new file, or a change that grows one, past 5,000 tokens (runs this repo's own code) |
 | gitleaks | a secret in the staged diff (false positive: add its fingerprint to `.gitleaksignore`) |
 | actionlint | an invalid workflow under `.github/workflows/` (unknown runner labels go in `.github/actionlint.yaml`) |

@@ -1,6 +1,18 @@
-# Install once per clone (worktrees share it): `pre-commit install`
+# Install once per clone (worktrees share it): `pre-commit install` (installs both hook types below).
 # gitleaks and actionlint are built by pre-commit itself (language: golang), so neither needs installing first.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
 repos:
+  # The test suite on push; CI's baseline workflow runs it on every PR and daily (STO-1305).
+  - repo: local
+    hooks:
+      - id: tests
+        name: unit tests
+        entry: python3 -I -m unittest discover -s tests
+        language: system
+        stages: [pre-push]
+        always_run: true
+        pass_filenames: false
   # This repo's own hook, run from the working tree so a change is checked by the code being committed.
   - repo: local
     hooks:

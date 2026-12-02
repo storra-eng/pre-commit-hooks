@@ -1,0 +1,141 @@
+name: baseline
+
+# The checks every storra-eng repo runs in CI, so they hold for bots and collaborators who never ran the local hooks
+# (PR retro 2 Dec 2026, STO-1305).
+#
+# - pre-commit: the repo's own .pre-commit-config.yaml. On a PR it stages the PR's whole diff against the merge base and
+#   runs both hook stages, so staged-diff hooks (file-token-budget) see the PR exactly as a local commit would, and
+#   pre-push hooks run the test suite. The daily and manual runs check main with --all-files.
+# - gitleaks: scans each of the PR's commits, so a secret added then removed inside the PR (still in its history) fails
+#   too. A push to main scans the pushed range; daily and manual runs scan the last two days of main as a backstop.
+#   False positive: a `gitleaks:allow` comment on the line, or an allowlist in .gitleaks.toml (a .gitleaksignore
+#   fingerprint from the local hook does not match a commit scan). Keep GITLEAKS_VERSION and ACTIONLINT_VERSION in
+#   step with the revs in .pre-commit-config.yaml.
+# - actionlint: every workflow, on every run, so a change to .github/** or actionlint.yaml is linted too.
+# - head-ref-guard: refuses a PR whose head branch is the default branch (merging one deletes the branch).
+#
+# No `paths:` filter, on purpose: a required check that skips lets a Dependabot PR auto-merge untested. The daily run
+# catches what nothing pushed (time bombs, auto-merged commits, which fire no push workflow).
+
+on:
+  pull_request:
+  # Only the gitleaks job runs on a push to main: work lands by direct push, so this scans exactly what was pushed.
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Comma-separated hook ids not to run here because another PR workflow already runs the same command on every PR
+  # and on a schedule (repo-initialise sets it). Never list a hook nothing else runs.
+  SKIP_HOOKS: ""
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+concurrency:
+  group: baseline-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pre-commit:
+    if: github.event_name != 'push'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - run: pip install pre-commit
+      - name: Stage the PR's diff
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git reset -q --soft "$(git merge-base "$BASE_SHA" HEAD)"
+          git diff --cached --stat | tail -1
+      - name: pre-commit hooks
+        env:
+          SKIP: gitleaks,${{ env.SKIP_HOOKS }} # the gitleaks job scans every commit instead
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then set --; else set -- --all-files; fi
+          pre-commit run --show-diff-on-failure --color always "$@"
+      - name: pre-push hooks (tests)
+        env:
+          SKIP: gitleaks,${{ env.SKIP_HOOKS }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then set --; else set -- --all-files; fi
+          pre-commit run --hook-stage pre-push --show-diff-on-failure --color always "$@"
+
+  gitleaks:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the PR's commits, or the last two days of the branch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          t="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$t" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$t"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$t" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$t" -C "$RUNNER_TEMP" gitleaks
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then range="$(git merge-base "$BASE_SHA" HEAD)..HEAD"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"
+          else range="--since=2.days HEAD"; fi
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts="$range"
+
+  actionlint:
+    if: github.event_name != 'push'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Not through pre-commit, so it runs whether or not the repo's config has the hook. Reads .github/actionlint.yaml.
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          t="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$t" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$t"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$t" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$t" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+  head-ref-guard:
+    if: github.event_name == 'pull_request'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 2
+    steps:
+      - name: Refuse a PR from the default branch
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$HEAD_REF" = "$DEFAULT" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            echo "::error::This PR's head is $DEFAULT. Merging it would delete $DEFAULT (delete-branch-on-merge). Open it from a feature branch."
+            exit 1
+          fi
+          echo "head $HEAD_REPO:$HEAD_REF is not the default branch"
