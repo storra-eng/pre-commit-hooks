@@ -30,6 +30,9 @@ permissions:
   contents: read
 
 env:
+  # shellcheck's info and style notes (SC2015 on a deliberate `a && b || c`) are advice, not failures. Workflow-level, so
+  # it covers both the actionlint job and the pre-commit job's actionlint hook.
+  SHELLCHECK_OPTS: --severity=warning
   # Comma-separated hook ids not to run here because another PR workflow already runs the same command on every PR
   # and on a schedule (repo-initialise sets it). Never list a hook nothing else runs.
   SKIP_HOOKS: ""
@@ -115,9 +118,6 @@ jobs:
           persist-credentials: false
       # Not through pre-commit, so it runs whether or not the repo's config has the hook. Reads .github/actionlint.yaml.
       - name: actionlint
-        env:
-          # shellcheck's info and style notes (SC2015 on a deliberate `a && b || c`) are advice, not failures.
-          SHELLCHECK_OPTS: --severity=warning
         run: |
           set -euo pipefail
           t="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
