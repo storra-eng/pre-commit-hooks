@@ -2,9 +2,9 @@
 # A public repo cannot call a private repo's reusable workflow: the run fails at startup with no job
 # or log. Keep the job in step with the callee; rollout.sh --dependabot installs this file for public repos.
 #
-# Queue native auto-merge (squash) on a Dependabot PR when the bump is patch or minor, or major where
-# CI gates it (the default branch's rules require status checks; otherwise a major waits for a human).
-# Anything fetch-metadata cannot classify is left for a human. `--auto` only waits for the repo's
+# Queue native auto-merge (squash) on a Dependabot PR when the bump is patch or minor. A major, or an
+# unclassified bump, is labelled `no-automerge` and left for a human (STO-1333).
+# `--auto` only waits for the repo's
 # ruleset on the default branch, so pair this with one (rollout.sh --dependabot).
 # A repo can hold named dependencies back: list them, one per line, in .github/dependabot-hold on its
 # default branch.
@@ -60,7 +60,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Queue auto-merge (patch/minor; major only where CI gates it)
+      - name: Queue auto-merge (patch/minor; majors labelled no-automerge)
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -71,16 +71,39 @@ jobs:
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
           DEPS: ${{ steps.meta.outputs.dependency-names }}
         run: |
-          # Allowlist, not a deny-list: an empty or unknown update-type (a grouped
-          # PR fetch-metadata can't classify, a security bump without a semver
-          # step) stays for a human rather than slipping through.
+          # A major, or anything unclassified (a grouped PR can hide a major), is labelled `no-automerge` and left for a
+          # human (Ed, 3 Dec 2026, STO-1333): mrs-babysit and the merge gates skip that label. Labelling must succeed - an
+          # unlabelled major would look mergeable to them - so a failure fails the job (a red check also blocks them).
+          # An earlier run (say, a grouped PR that was a minor before Dependabot refreshed it) may have queued auto-merge:
+          # cancel it, and fail if it is still queued, or GitHub would merge the held PR anyway.
+          unqueue() {
+            gh pr merge "$PR" --disable-auto >/dev/null 2>&1 || true
+            if [ "$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')" != false ]; then
+              echo "::error::#$PR is held but auto-merge is still queued (or unreadable) - disable it by hand."
+              exit 1
+            fi
+          }
+          hold_for_human() {
+            gh api --method POST "repos/$GH_REPO/issues/$PR/labels" -f 'labels[]=no-automerge' >/dev/null
+            unqueue
+            echo "::notice::#$PR ($DEPS) is '${UPDATE_TYPE:-unclassified}' - labelled no-automerge and left for a human."
+            exit 0
+          }
+          # Allowlist, not a deny-list: only patch and minor merge unattended.
           case "$UPDATE_TYPE" in
-            version-update:semver-patch|version-update:semver-minor) major="" ;;
-            version-update:semver-major) major=1 ;;
-            *)
-              echo "::notice::#$PR ($DEPS) is '${UPDATE_TYPE:-unclassified}' - leaving it for a human."
-              exit 0 ;;
+            version-update:semver-patch|version-update:semver-minor) ;;
+            *) hold_for_human ;;
           esac
+          # A person's hold on a patch/minor: the label stops it here too.
+          if ! labels=$(gh pr view "$PR" --json labels --jq '.labels[].name'); then
+            echo "::warning::#$PR: could not read its labels - leaving it for a human."
+            exit 0
+          fi
+          if grep -qxi 'no-automerge' <<<"$labels"; then
+            unqueue
+            echo "::notice::#$PR ($DEPS) carries no-automerge - leaving it for a human. To release a patch/minor, remove the label and re-run this job."
+            exit 0
+          fi
           # Per-repo hold list: dependencies a repo reviews and lands another way (hive's
           # paperclipai, whose calendar versions read as semver minors). Read from the
           # default branch, never the PR's head, so the PR cannot edit its own hold.
@@ -134,9 +157,7 @@ jobs:
           # rejects it as "clean status", or "unstable status" when a check it does not
           # require is red or still running (this job is one). Merge it outright then,
           # unless a check has failed: the ruleset is the CI gate, but a red check is
-          # still a reason for a human to look. A major is never merged outright: with
-          # nothing required left to wait for (say, a required check skipped by its path
-          # filter), no CI has vouched for it, so it is left for a human.
+          # still a reason for a human to look.
           # --match-head-commit: never land a head newer than the one this run vetted.
           # Where checks are required and pending the PR is BLOCKED, so --auto queues.
           # Any other failure fails the job.
@@ -151,10 +172,6 @@ jobs:
               red=$(gh pr view "$PR" --json statusCheckRollup --jq '[.statusCheckRollup[] | select((.conclusion // .state) | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE")) | (.name // .context)] | join(", ")')
               if [ -n "$red" ]; then
                 echo "::notice::#$PR has failed checks ($red) - leaving it for a human."
-                exit 0
-              fi
-              if [ -n "$major" ]; then
-                echo "::notice::#$PR ($DEPS) is a major with no required check left to wait for - leaving it for a human."
                 exit 0
               fi
               # Nothing required is pending, so --auto had nothing to wait for. Merge only if a required check
