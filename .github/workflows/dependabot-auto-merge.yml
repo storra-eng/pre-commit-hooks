@@ -1,0 +1,175 @@
+# Inlined copy of storra-eng/agent-automation's reusable dependabot-auto-merge.yml, for PUBLIC repos.
+# A public repo cannot call a private repo's reusable workflow: the run fails at startup with no job
+# or log. Keep the job in step with the callee; rollout.sh --dependabot installs this file for public repos.
+#
+# Queue native auto-merge (squash) on a Dependabot PR when the bump is patch or minor, or major where
+# CI gates it (the default branch's rules require status checks; otherwise a major waits for a human).
+# Anything fetch-metadata cannot classify is left for a human. `--auto` only waits for the repo's
+# ruleset on the default branch, so pair this with one (rollout.sh --dependabot).
+# A repo can hold named dependencies back: list them, one per line, in .github/dependabot-hold on its
+# default branch.
+# Merges with the org App token when ADDRESSER_APP_ID / ADDRESSER_APP_PRIVATE_KEY are set as Dependabot secrets, so
+# push workflows fire on main (STO-1306); otherwise GITHUB_TOKEN, with a warning.
+
+name: Dependabot auto-merge
+
+on:
+  # Never pull_request_target: that runs with write access in the context of the
+  # base branch for any fork, and nothing here needs it.
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    # Both checks: the PR is Dependabot's, AND Dependabot made the change that
+    # fired this run. A human pushing onto a Dependabot branch makes the actor
+    # the human, and their commit is not something to merge unattended.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Is the merge App configured?
+        id: app
+        env:
+          APP_ID: ${{ secrets.ADDRESSER_APP_ID }}
+          APP_KEY: ${{ secrets.ADDRESSER_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then echo "set=1" >> "$GITHUB_OUTPUT"; fi
+
+      # Whoever ENABLES auto-merge is who GitHub merges as, so --auto must be queued with this token too.
+      - name: Mint the merge token (App, so push workflows fire on main)
+        id: app-token
+        if: steps.app.outputs.set == '1'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.ADDRESSER_APP_ID }}
+          private-key: ${{ secrets.ADDRESSER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Queue auto-merge (patch/minor; major only where CI gates it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app-token.outputs.token }}
+          MINT_OUTCOME: ${{ steps.app-token.outcome }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          # Allowlist, not a deny-list: an empty or unknown update-type (a grouped
+          # PR fetch-metadata can't classify, a security bump without a semver
+          # step) stays for a human rather than slipping through.
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor) major="" ;;
+            version-update:semver-major) major=1 ;;
+            *)
+              echo "::notice::#$PR ($DEPS) is '${UPDATE_TYPE:-unclassified}' - leaving it for a human."
+              exit 0 ;;
+          esac
+          # Per-repo hold list: dependencies a repo reviews and lands another way (hive's
+          # paperclipai, whose calendar versions read as semver minors). Read from the
+          # default branch, never the PR's head, so the PR cannot edit its own hold.
+          # Missing file = no holds; any other error = leave it for a human.
+          default=$(gh api "repos/$GH_REPO" --jq .default_branch)
+          if hold=$(gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$GH_REPO/contents/.github/dependabot-hold?ref=$default" 2>/tmp/hold.err); then :
+          elif grep -q 'HTTP 404' /tmp/hold.err; then hold=""
+          else
+            echo "::warning::#$PR: could not read .github/dependabot-hold - leaving it for a human."
+            exit 0
+          fi
+          IFS=',' read -ra deps <<< "$DEPS"
+          for dep in "${deps[@]}"; do
+            dep="${dep// /}"
+            if printf '%s\n' "$hold" | sed 's/#.*//; s/[[:space:]]//g' | grep -qxF -- "$dep"; then
+              echo "::notice::#$PR ($DEPS): $dep is on .github/dependabot-hold - leaving it for its own review."
+              exit 0
+            fi
+          done
+          # Anything merges unattended only where CI actually gates it: the default
+          # branch's rules require status checks, so --auto waits for them. A repo
+          # without (no PR CI) would merge the moment this runs, and this job runs
+          # before the PR's CI has registered, so it cannot judge "all green" itself:
+          # the PR is left for a human. Once queued, the required checks alone gate
+          # it: a non-required red check does not stop it, and GitHub counts a
+          # required check that LATER skips (its path filter) as passed - only a skip
+          # already finished when this runs is caught at "clean status" below. So a
+          # required check must never path-filter out dependency manifests.
+          # Rulesets only: classic branch protection is not counted (no consumer uses it).
+          if ! rules=$(gh api --paginate "repos/$GH_REPO/rules/branches/$default" \
+              --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | .context'); then
+            echo "::warning::#$PR: could not read $default's rules - leaving $DEPS for a human."
+            exit 0
+          fi
+          required=$(printf '%s' "$rules" | grep -c . || true)
+          if [ "$required" -eq 0 ]; then
+            echo "::notice::#$PR ($DEPS): $default requires no status checks, so no CI gates this merge - leaving it for a human."
+            exit 0
+          fi
+          # Only the merge calls use the App token: it has no `checks` permission, so status reads stay on GITHUB_TOKEN.
+          case "$MINT_OUTCOME" in
+            success) ;;
+            failure) echo "::warning::The merge App token could not be minted (see the mint step; is the App installed on this repo?) - merging with GITHUB_TOKEN, so main's push workflows will not run." ;;
+            *) echo "::warning::Merging with GITHUB_TOKEN: set ADDRESSER_APP_ID / ADDRESSER_APP_PRIVATE_KEY as Dependabot secrets (rollout.sh --app-secrets) so main's push workflows run on the merge." ;;
+          esac
+          merge_token=${MERGE_TOKEN:-$GH_TOKEN}
+          echo "#$PR ($DEPS) is $UPDATE_TYPE - queueing auto-merge."
+          # A PR with nothing left to wait for (no required check pending, or the
+          # only required one skipped by a path filter) can't take auto-merge: GitHub
+          # rejects it as "clean status", or "unstable status" when a check it does not
+          # require is red or still running (this job is one). Merge it outright then,
+          # unless a check has failed: the ruleset is the CI gate, but a red check is
+          # still a reason for a human to look. A major is never merged outright: with
+          # nothing required left to wait for (say, a required check skipped by its path
+          # filter), no CI has vouched for it, so it is left for a human.
+          # --match-head-commit: never land a head newer than the one this run vetted.
+          # Where checks are required and pending the PR is BLOCKED, so --auto queues.
+          # Any other failure fails the job.
+          # Use a merge method the repo allows: squash, then merge commit, then rebase.
+          method=$(gh api "repos/$GH_REPO" --jq 'if .allow_merge_commit == null then error("merge settings not visible to this token") elif .allow_squash_merge then "squash" elif .allow_merge_commit then "merge" else "rebase" end')
+          if out=$(GH_TOKEN="$merge_token" gh pr merge "$PR" --auto "--$method" --match-head-commit "$HEAD_SHA" 2>&1); then echo "$out"; exit 0; fi
+          echo "$out"
+          case "$out" in
+            *"Head branch was modified"*)
+              echo "::notice::#$PR moved past $HEAD_SHA - the newer head's run decides." ;;
+            *"clean status"*|*"unstable status"*)
+              red=$(gh pr view "$PR" --json statusCheckRollup --jq '[.statusCheckRollup[] | select((.conclusion // .state) | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE")) | (.name // .context)] | join(", ")')
+              if [ -n "$red" ]; then
+                echo "::notice::#$PR has failed checks ($red) - leaving it for a human."
+                exit 0
+              fi
+              if [ -n "$major" ]; then
+                echo "::notice::#$PR ($DEPS) is a major with no required check left to wait for - leaving it for a human."
+                exit 0
+              fi
+              # Nothing required is pending, so --auto had nothing to wait for. Merge only if a required check
+              # actually succeeded on this head; required checks all skipped (path filters) means no CI ran.
+              passed=$(gh pr view "$PR" --json statusCheckRollup --jq '[.statusCheckRollup[] | select((.conclusion // .state) == "SUCCESS") | (.name // .context)] | .[]')
+              if ! grep -qxF -f <(printf '%s\n' "$rules") <<<"$passed"; then
+                echo "::notice::#$PR ($DEPS): no required check succeeded on it (skipped or neutral only) - leaving it for a human."
+                exit 0
+              fi
+              if ! out=$(GH_TOKEN="$merge_token" gh pr merge "$PR" "--$method" --match-head-commit "$HEAD_SHA" 2>&1); then
+                echo "$out"
+                case "$out" in
+                  *"Head branch was modified"*) echo "::notice::#$PR moved past $HEAD_SHA - the newer head's run decides." ;;
+                  *) exit 1 ;;
+                esac
+              fi ;;
+            *) exit 1 ;;
+          esac
