@@ -1,3 +1,10 @@
 self-hosted-runner:
   labels:
     - blacksmith-2vcpu-ubuntu-2404
+# actionlint 1.7.12's bundled metadata predates create-github-app-token v3's `client-id` input (it is real: see the
+# action's action.yml), so the inlined Dependabot auto-merge caller reads as wrong. Drop once actionlint knows v3.
+paths:
+  .github/workflows/dependabot-auto-merge.yml:
+    ignore:
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
+      - 'missing input "app-id" which is required by action "actions/create-github-app-token@v3"'
