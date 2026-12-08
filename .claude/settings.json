@@ -14,5 +14,13 @@
     "agent-ops@storra": true,
     "integrations@storra": true,
     "herdr@storra": true
+  },
+  "permissions": {
+    "deny": [
+      "Read(.env.local)",
+      "Read(.env.*.local)",
+      "Read(.dev.vars)",
+      "Read(*.local.http)"
+    ]
   }
 }
