@@ -1,0 +1,4 @@
+# CodeRabbit is the only PR reviewer on this public repo.
+version: 1
+reviews:
+  enabled: false
