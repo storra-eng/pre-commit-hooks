@@ -5,17 +5,18 @@ name: baseline
 #
 # - pre-commit: the repo's own .pre-commit-config.yaml. On a PR it stages the PR's whole diff against the merge base and
 #   runs both hook stages, so staged-diff hooks (file-token-budget) see the PR exactly as a local commit would, and
-#   pre-push hooks run the test suite. The daily and manual runs check main with --all-files.
+#   pre-push hooks run the test suite. The weekly and manual runs check main with --all-files.
 # - gitleaks: scans each of the PR's commits, so a secret added then removed inside the PR (still in its history) fails
-#   too. A push to main scans the pushed range; daily and manual runs scan the last two days of main as a backstop.
+#   too. A push to main scans the pushed range; weekly and manual runs scan the last eight days of main as a backstop.
 #   False positive: a `gitleaks:allow` comment on the line, or an allowlist in .gitleaks.toml (a .gitleaksignore
 #   fingerprint from the local hook does not match a commit scan). Keep GITLEAKS_VERSION and ACTIONLINT_VERSION in
 #   step with the revs in .pre-commit-config.yaml.
 # - actionlint: every workflow, on every run, so a change to .github/** or actionlint.yaml is linted too.
 # - head-ref-guard: refuses a PR whose head branch is the default branch (merging one deletes the branch).
 #
-# No `paths:` filter, on purpose: a required check that skips lets a Dependabot PR auto-merge untested. The daily run
-# catches what nothing pushed (time bombs, auto-merged commits, which fire no push workflow).
+# No `paths:` filter, on purpose: a required check that skips lets a Dependabot PR auto-merge untested. The weekly run
+# catches what nothing pushed (time bombs, auto-merged commits, which fire no push workflow). Weekly (Mondays), not
+# daily, since STO-1589 (15 Dec 2026): a daily run in every mostly idle repo cost ~400 Actions minutes a month.
 
 on:
   pull_request:
@@ -23,7 +24,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "23 5 * * *"
+    - cron: "23 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -93,7 +94,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan the PR's commits, or the last two days of the branch
+      - name: Scan the PR's commits, or the last eight days of the branch
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
@@ -105,7 +106,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$t" -C "$RUNNER_TEMP" gitleaks
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then range="$(git merge-base "$BASE_SHA" HEAD)..HEAD"
           elif [ "$GITHUB_EVENT_NAME" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"
-          else range="--since=2.days HEAD"; fi
+          else range="--since=8.days HEAD"; fi
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts="$range"
 
   actionlint:
