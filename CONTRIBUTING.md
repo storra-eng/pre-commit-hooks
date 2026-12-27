@@ -7,7 +7,7 @@ Developer docs for this repository. The README covers what it is and how to use 
 | Step | Command |
 |---|---|
 | Install dependencies | none (stdlib-only Python 3.8+) |
-| Git hooks (once per clone; worktrees share it) | `brew install pre-commit` (or `pipx install pre-commit`), then `pre-commit install` |
+| Git hooks (once per clone; worktrees share it) | `brew install pre-commit` (or `pipx install pre-commit`), then `pre-commit install` (again when a new hook type is added) |
 
 ## Tests and checks
 

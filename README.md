@@ -50,7 +50,7 @@ Needs `commit-msg` in the consumer's `default_install_hook_types` (then `pre-com
 | Case | Result |
 |---|---|
 | No agent variable (`CLAUDECODE`, `CODEX_THREAD_ID`, `OPENCODE`) | Passes: a human |
-| `GITHUB_ACTIONS` set, or a merge, cherry-pick or rebase in progress | Passes |
+| `GITHUB_ACTIONS` set, or a merge, cherry-pick or rebase in progress (including a new commit made at a rebase `edit` stop) | Passes |
 | Agent session, `Assisted-by: <value>` present | Passes |
 | Agent session, no trailer | Rejected, with the line to add |
 

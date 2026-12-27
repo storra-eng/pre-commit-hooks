@@ -11,6 +11,7 @@ TRAILER = "Assisted-by: Claude Code (model: x, autonomous)"
 # Nothing from the session running the suite, nor from a git hook that is running it.
 CLEAN = {k: v for k, v in os.environ.items()
          if not k.startswith("GIT_") and k not in ("CLAUDECODE", "CODEX_THREAD_ID", "OPENCODE", "GITHUB_ACTIONS")}
+CLEAN.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 CLAUDE = {"CLAUDECODE": "1"}
 
 
