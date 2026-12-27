@@ -1,6 +1,6 @@
-# Install once per clone (worktrees share it): `pre-commit install` (installs both hook types below).
+# Install once per clone (worktrees share it): `pre-commit install` (installs every hook type below).
 # gitleaks and actionlint are built by pre-commit itself (language: golang), so neither needs installing first.
-default_install_hook_types: [pre-commit, pre-push]
+default_install_hook_types: [pre-commit, pre-push, commit-msg]
 default_stages: [pre-commit]
 repos:
   # The test suite on push; CI's baseline workflow runs it on every PR and daily (STO-1305).
@@ -22,6 +22,11 @@ repos:
         language: system
         always_run: true
         pass_filenames: false
+      - id: agent-disclosure
+        name: agent commits carry an Assisted-by trailer
+        entry: python3 -I storra_pre_commit_hooks/agent_disclosure.py
+        language: system
+        stages: [commit-msg]
   # Blocks a commit whose staged diff contains a secret. False positive: add its fingerprint to .gitleaksignore.
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1

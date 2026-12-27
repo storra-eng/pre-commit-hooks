@@ -36,6 +36,7 @@ Commits and pushes are checked by [pre-commit](https://pre-commit.com). CI runs 
 
 | Hook | Blocks |
 |---|---|
+| agent-disclosure (commit-msg) | an agent session's commit without an `Assisted-by:` trailer |
 | tests (pre-push) | a push while the unit tests fail |
 | file-token-budget | a new file, or a change that grows one, past 5,000 tokens (runs this repo's own code) |
 | gitleaks | a secret in the staged diff (false positive: add its fingerprint to `.gitleaksignore`) |
