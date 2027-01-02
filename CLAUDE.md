@@ -34,6 +34,19 @@ Marketplace updates follow commits to the shared repository. A machine needs
 non-interactive GitHub authentication for automatic updates; use
 `/plugin marketplace update storra` to refresh immediately.
 
+## Tests cover ZOMB+E
+
+Tests for new or changed behaviour cover each case, in this order (Ed, 2 Jan 2027;
+[ZOMBIES](https://blog.wingman-sw.com/tdd-guided-by-zombies)):
+
+- **Zero**: nothing there - empty input, no rows, zero, a just-created object.
+- **One**: exactly one item, and going from none to one and back.
+- **Many**: several items - order, duplicates, totals, a second page.
+- **Boundaries**: each limit - at it, one below, one above (first and last, full, max length, date edges).
+- **Exceptions**: each way it can fail - invalid input, a dependency erroring, a limit exceeded.
+
+Skip a case the behaviour cannot have, and say why in the test file or the report.
+
 ## Landing work
 
 Work in a `git gtr` worktree and land it straight on the default branch: rebase onto `origin/<default>`, run the local
